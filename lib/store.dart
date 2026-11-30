@@ -338,11 +338,21 @@ class TodoStore extends ChangeNotifier {
   void addTask(String category, TodoDraft draft) {
     final id = randomKey();
     _transaction(() {
+      final existing = tasks(category);
+      final firstRank = existing.firstOrNull?.rank;
+      var rank = firstRank == null ? 0.0 : firstRank - 1024;
+      if (rank == firstRank) {
+        // A large imported rank can round back to itself when shifted.
+        for (final (index, task) in existing.indexed) {
+          _change(task, {'rank': (index + 1) * 1024.0});
+        }
+        rank = 0;
+      }
       _edit(id, 'task', {
         'title': draft.title,
         'life': true,
         'parent': category,
-        'rank': _nextRank(tasks(category)),
+        'rank': rank,
       });
       for (final (index, title) in draft.steps.indexed) {
         _newStep(id, title, index * 1024.0);
