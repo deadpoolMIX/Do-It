@@ -1,0 +1,6 @@
+<resources>
+    <item type="drawable" name="todo_widget_background">@drawable/todo_widget_dark</item>
+    <color name="todo_widget_text">#E8EAED</color>
+    <color name="todo_widget_muted">#BBC0C7</color>
+    <color name="todo_widget_accent">#65C600</color>
+</resources>

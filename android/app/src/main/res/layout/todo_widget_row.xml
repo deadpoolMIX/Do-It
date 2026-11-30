@@ -1,0 +1,19 @@
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:id="@+id/widget_row">
+
+    <TextView
+        android:id="@+id/widget_task"
+        android:layout_width="match_parent"
+        android:layout_height="36dp"
+        android:gravity="center_vertical"
+        android:paddingStart="4dp"
+        android:paddingEnd="4dp"
+        android:drawableStart="@drawable/todo_widget_circle"
+        android:drawablePadding="7dp"
+        android:textColor="@color/todo_widget_text"
+        android:textSize="15sp"
+        android:maxLines="1"
+        android:ellipsize="end" />
+</FrameLayout>

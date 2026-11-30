@@ -1,0 +1,7 @@
+<resources>
+    <string name="todo_widget_name">Do It 待办</string>
+    <string name="todo_widget_empty">暂无待办</string>
+    <string name="todo_widget_add">添加待办</string>
+    <string name="todo_widget_refresh">刷新待办</string>
+    <dimen name="todo_widget_header_height">38dp</dimen>
+</resources>
