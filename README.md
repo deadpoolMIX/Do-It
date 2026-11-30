@@ -20,9 +20,9 @@ Do It 的清单和步骤交互受 Microsoft To Do 启发。我在自己常用的
 
 | Windows 清单与步骤 | Android 清单 |
 | :---: | :---: |
-| <img src="docs/screenshots/windows-tasks.jpg" width="600" alt="Windows 分类侧栏、待办步骤和已完成清单"> | <img src="docs/screenshots/android-tasks.png" width="250" alt="Android 待办清单和步骤"> |
+| <a href="docs/screenshots/windows-tasks.png"><img src="docs/screenshots/windows-tasks.png" width="600" alt="Windows 分类侧栏、待办步骤和已完成清单"></a> | <img src="docs/screenshots/android-tasks.png" width="250" alt="Android 待办清单和步骤"> |
 
-<img src="docs/screenshots/windows-pinned.jpg" width="218" alt="Windows 置顶待办浮窗">
+<a href="docs/screenshots/windows-pinned.png"><img src="docs/screenshots/windows-pinned.png" width="280" alt="Windows 置顶待办浮窗"></a>
 
 Windows 置顶浮窗可以展开步骤并直接勾选。
 
@@ -52,6 +52,6 @@ Windows 置顶浮窗可以展开步骤并直接勾选。
 
 ## 开发与许可
 
-使用 Flutter 和 Dart 开发。欢迎通过 Issues 报告问题或提出功能建议，也欢迎提交 Pull Request。构建和反馈说明见 [CONTRIBUTING.md](CONTRIBUTING.md)，公开版本记录见 [CHANGELOG.md](CHANGELOG.md)。
+使用 Flutter 和 Dart 开发。欢迎通过 Issues 报告问题或提出功能建议，也欢迎提交 Pull Request。维护文档包括[构建与贡献](CONTRIBUTING.md)、[GitHub 发布流程](docs/releases.md)和[版本记录](CHANGELOG.md)。
 
 Do It 原创代码采用 [MIT 许可证](LICENSE)。Flutter 项目模板及第三方依赖沿用各自的许可证，详见 [第三方声明](THIRD_PARTY_NOTICES.md)。

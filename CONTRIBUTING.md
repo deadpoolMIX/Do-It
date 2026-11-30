@@ -43,6 +43,11 @@ APK 输出到 `output/DoIt-android.apk`。正式发布者用同一密钥签署�
 
 ## 报告问题与提交改动
 
+- 源码托管在 [deadpoolMIX/Do-It](https://github.com/deadpoolMIX/Do-It)，默认分支为 `main`。安装包可从 [GitHub Releases](https://github.com/deadpoolMIX/Do-It/releases) 下载。
 - 请在 Issue 中注明 Do It 版本、系统版本、复现步骤、实际表现和预期表现。附图时请使用示例数据。
 - 涉及同步时，请同时注明两台设备的版本及配对方式。省略局域网地址、配对码、待办数据和签名信息。
 - 提交 Pull Request 时请说明改动目的、涉及的平台，以及实际验证过的操作。
+
+## 维护者发布
+
+版本标签、出包、校验值以及 GitHub Release 的发布步骤见 [GitHub 发布流程](docs/releases.md)。
