@@ -92,6 +92,7 @@ class FlutterWindow : public Win32Window {
   bool configured_ = false;
   bool snap_ = true;
   bool auto_hide_ = false;
+  bool main_topmost_ = false;
   bool tray_on_close_ = true;
   bool sidebar_ = false;
   bool docked_ = false;

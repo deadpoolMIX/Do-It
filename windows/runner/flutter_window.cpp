@@ -458,6 +458,7 @@ void FlutterWindow::PlayAudio(const Value& args, Result& result) {
 void FlutterWindow::Configure(const Value& options) {
   snap_ = Boolean(Field(options, "mainSnap"), true);
   auto_hide_ = Boolean(Field(options, "mainAuto"));
+  main_topmost_ = Boolean(Field(options, "mainTopmost"));
   tray_on_close_ = Boolean(Field(options, "minimizeToTray"), true);
   float_snap_ = Boolean(Field(options, "floatSnap"), true);
   float_auto_ = Boolean(Field(options, "floatAuto"));
@@ -560,7 +561,7 @@ void FlutterWindow::ApplyDockMode() {
 }
 
 void FlutterWindow::UpdateAlwaysOnTop() {
-  const bool topmost = main_window_ || (docked_ && auto_hide_);
+  const bool topmost = main_window_ || main_topmost_ || (docked_ && auto_hide_);
   SetWindowPos(GetHandle(), topmost ? HWND_TOPMOST : HWND_NOTOPMOST,
                0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 }

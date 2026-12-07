@@ -220,6 +220,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     for (final (key, fallback) in [
       ('mainSnap', true),
       ('mainAuto', false),
+      ('mainTopmost', false),
       ('floatSnap', true),
       ('floatAuto', false),
       ('minimizeToTray', true),
@@ -895,53 +896,48 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       },
     );
     if (windows) {
-      await _duringEdit(
-        () => showGeneralDialog<void>(
-          context: context,
-          barrierDismissible: true,
-          barrierLabel: '关闭待办详情',
-          barrierColor: Colors.black38,
-          pageBuilder: (context, _, _) => Align(
-            alignment: Alignment.centerRight,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(0, 1, 1, 1),
-              child: SizedBox(
-                width: (MediaQuery.sizeOf(context).width - 36).clamp(
-                  0.0,
-                  390.0,
-                ),
-                height: double.infinity,
-                child: Material(
-                  elevation: 4,
-                  color: Theme.of(context).colorScheme.surface,
-                  child: Column(
-                    children: [
-                      ListTile(
-                        dense: true,
-                        title: const Text('待办详情'),
-                        trailing: IconButton(
-                          tooltip: '关闭详情',
-                          onPressed: () => Navigator.pop(context),
-                          icon: const Icon(Icons.close),
-                        ),
+      await showGeneralDialog<void>(
+        context: context,
+        barrierDismissible: true,
+        barrierLabel: '关闭待办详情',
+        barrierColor: Colors.black38,
+        pageBuilder: (context, _, _) => Align(
+          alignment: Alignment.centerRight,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(0, 1, 1, 1),
+            child: SizedBox(
+              width: (MediaQuery.sizeOf(context).width - 36).clamp(0.0, 390.0),
+              height: double.infinity,
+              child: Material(
+                elevation: 4,
+                color: Theme.of(context).colorScheme.surface,
+                child: Column(
+                  children: [
+                    ListTile(
+                      dense: true,
+                      title: const Text('待办详情'),
+                      trailing: IconButton(
+                        tooltip: '关闭详情',
+                        onPressed: () => Navigator.pop(context),
+                        icon: const Icon(Icons.close),
                       ),
-                      const Divider(height: 1),
-                      Expanded(child: details()),
-                    ],
-                  ),
+                    ),
+                    const Divider(height: 1),
+                    Expanded(child: details()),
+                  ],
                 ),
               ),
             ),
           ),
-          transitionBuilder: (_, animation, _, child) => SlideTransition(
-            position: animation.drive(
-              Tween(
-                begin: const Offset(1, 0),
-                end: Offset.zero,
-              ).chain(CurveTween(curve: Curves.easeOutCubic)),
-            ),
-            child: child,
+        ),
+        transitionBuilder: (_, animation, _, child) => SlideTransition(
+          position: animation.drive(
+            Tween(
+              begin: const Offset(1, 0),
+              end: Offset.zero,
+            ).chain(CurveTween(curve: Curves.easeOutCubic)),
           ),
+          child: child,
         ),
       );
     } else {
@@ -1179,6 +1175,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       final active = _activeCategory(categories);
       final tasks = active == null ? const <Entry>[] : store.tasks(active.id);
       final title = active?.title ?? '待办';
+      final mainTopmost = store.setting<bool>('mainTopmost') ?? false;
       final theme = Theme.of(context);
       final colors = theme.colorScheme;
       final syncButton = IconButton(
@@ -1253,6 +1250,26 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                               ),
                             ),
                             actions: [
+                              IconButton(
+                                tooltip: mainTopmost ? '取消主窗口置顶' : '置顶主窗口',
+                                isSelected: mainTopmost,
+                                onPressed: () {
+                                  store.saveSetting(
+                                    'mainTopmost',
+                                    !mainTopmost,
+                                  );
+                                  _configureWindows();
+                                },
+                                icon: const Icon(
+                                  Icons.push_pin_outlined,
+                                  size: 20,
+                                ),
+                                selectedIcon: Icon(
+                                  Icons.push_pin_rounded,
+                                  color: colors.primary,
+                                  size: 20,
+                                ),
+                              ),
                               syncButton,
                               IconButton(
                                 tooltip: settingsOpen ? '返回清单' : '设置',
