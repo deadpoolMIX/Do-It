@@ -80,11 +80,12 @@ class TodoDraft {
 typedef _BackupRow = ({String id, String kind, ObjectMap fields});
 
 class TodoBackup {
-  TodoBackup._(this._rows, this.categoryCount, this.taskCount);
+  TodoBackup._(this._rows, this.categoryCount, this.taskCount, this.groupCount);
 
   final List<_BackupRow> _rows;
   final int categoryCount;
   final int taskCount;
+  final int groupCount;
 
   factory TodoBackup.decode(String json) {
     final data = jsonDecode(
@@ -97,6 +98,7 @@ class TodoBackup {
     }) {
       final rows = <_BackupRow>[];
       final ids = <String>{};
+      final groupIds = <String>{};
       var taskCount = 0;
 
       _BackupRow row(Map raw, String kind, [String? parent]) {
@@ -124,9 +126,24 @@ class TodoBackup {
         throw const FormatException('Invalid or duplicate backup entry');
       }
 
+      final groups = data['groups'] ?? const [];
+      if (groups is! List) throw const FormatException('Invalid backup groups');
+      for (final group in groups) {
+        if (group is! Map) throw const FormatException('Invalid backup group');
+        final item = row(group, 'group');
+        groupIds.add(item.id);
+        rows.add(item);
+      }
+
       for (final category in categories) {
         if (category case {'tasks': final List tasks}) {
           final list = row(category as Map, 'category');
+          final group = category['group'];
+          if (group != null &&
+              (group is! String || !groupIds.contains(group))) {
+            throw const FormatException('Invalid backup list group');
+          }
+          list.fields['group'] = group;
           rows.add(list);
           for (final task in tasks) {
             if (task case {
@@ -157,7 +174,7 @@ class TodoBackup {
           throw const FormatException('Invalid backup category');
         }
       }
-      return TodoBackup._(rows, categories.length, taskCount);
+      return TodoBackup._(rows, categories.length, taskCount, groupIds.length);
     }
     throw const FormatException('Unsupported backup format');
   }
@@ -241,7 +258,26 @@ class TodoStore extends ChangeNotifier {
     });
   }
 
-  List<Entry> get categories => children('category');
+  List<Entry> get groups => children('group');
+
+  String? groupOf(Entry list) {
+    final group = entry(list.value<String>('group') ?? '');
+    return group?.kind == 'group' && group!.visible ? group.id : null;
+  }
+
+  List<Entry> listsInGroup(String? group) =>
+      children('category').where((list) => groupOf(list) == group).toList();
+
+  List<Entry> get navigationRoots =>
+      [...listsInGroup(null), ...groups]..sort((a, b) {
+        final rank = a.rank.compareTo(b.rank);
+        return rank == 0 ? a.id.compareTo(b.id) : rank;
+      });
+
+  List<Entry> get categories => [
+    for (final item in navigationRoots)
+      if (item.kind == 'group') ...listsInGroup(item.id) else item,
+  ];
   List<Entry> tasks(String category) => children('task', category);
   List<Entry> pendingTasks(String category) =>
       tasks(category).where((task) => !task.done).toList();
@@ -303,16 +339,67 @@ class TodoStore extends ChangeNotifier {
   double _nextRank(List<Entry> items) =>
       items.isEmpty ? 0 : items.last.rank + 1024;
 
-  String addCategory(String title) {
+  String addCategory(String title, {String? group}) {
+    if (group != null && !groups.any((item) => item.id == group)) group = null;
     final id = randomKey();
     _transaction(
       () => _edit(id, 'category', {
         'title': title,
         'life': true,
-        'rank': _nextRank(categories),
+        'rank': _nextRank(
+          group == null ? navigationRoots : listsInGroup(group),
+        ),
+        'group': ?group,
       }),
     );
     return id;
+  }
+
+  String addGroup(String title) {
+    final id = randomKey();
+    _transaction(
+      () => _edit(id, 'group', {
+        'title': title,
+        'life': true,
+        'rank': _nextRank(navigationRoots),
+      }),
+    );
+    return id;
+  }
+
+  void moveList(
+    Entry list,
+    String? group, {
+    String? beside,
+    bool after = true,
+  }) {
+    if (list.kind != 'category' || !list.visible || beside == list.id) return;
+    if (group != null && !groups.any((item) => item.id == group)) return;
+    final siblings = group == null ? navigationRoots : listsInGroup(group);
+    final unchangedGroup = groupOf(list) == group;
+    if (unchangedGroup && beside == null) return;
+    final previousIndex = siblings.indexWhere((item) => item.id == list.id);
+    if (previousIndex != -1) siblings.removeAt(previousIndex);
+    final neighbor = beside == null
+        ? -1
+        : siblings.indexWhere((item) => item.id == beside);
+    if (beside != null && neighbor == -1) return;
+    final index = neighbor == -1 ? siblings.length : neighbor + (after ? 1 : 0);
+    if (unchangedGroup && index == previousIndex) return;
+    siblings.insert(index, list);
+    _saveOrder(siblings, index, unchangedGroup ? const {} : {'group': group});
+  }
+
+  void removeGroup(Entry group) {
+    if (group.kind != 'group' || !group.visible) return;
+    var rank = _nextRank(navigationRoots);
+    _transaction(() {
+      for (final list in listsInGroup(group.id)) {
+        _change(list, {'group': null, 'rank': rank});
+        rank += 1024;
+      }
+      _change(group, {'life': false});
+    });
   }
 
   void rename(Entry entry, String title) {
@@ -441,22 +528,30 @@ class TodoStore extends ChangeNotifier {
     if (newIndex == oldIndex) return;
     final moved = items.removeAt(oldIndex);
     items.insert(newIndex, moved);
+    _saveOrder(items, newIndex, const {});
+  }
+
+  void _saveOrder(List<Entry> items, int newIndex, ObjectMap changes) {
+    final moved = items[newIndex];
     final before = newIndex == 0 ? null : items[newIndex - 1].rank;
     final after = newIndex == items.length - 1
         ? null
         : items[newIndex + 1].rank;
     final rank = before == null
-        ? after! - 1024
+        ? (after == null ? 0.0 : after - 1024)
         : after == null
         ? before + 1024
         : (before + after) / 2;
     _transaction(() {
-      if (rank == before || rank == after) {
+      if (!rank.isFinite || rank == before || rank == after) {
         for (final (index, item) in items.indexed) {
-          _change(item, {'rank': index * 1024.0});
+          _change(item, {
+            if (index == newIndex) ...changes,
+            'rank': index * 1024.0,
+          });
         }
       } else {
-        _change(moved, {'rank': rank});
+        _change(moved, {...changes, 'rank': rank});
       }
     });
   }
@@ -499,10 +594,12 @@ class TodoStore extends ChangeNotifier {
     return const JsonEncoder.withIndent('  ').convert({
       'format': 'do-it-backup',
       'version': 1,
+      'groups': groups.map(item).toList(),
       'categories': [
         for (final category in categories)
           {
             ...item(category),
+            if (groupOf(category) case final String group) 'group': group,
             'tasks': [
               for (final task in backupTasks(category.id))
                 {

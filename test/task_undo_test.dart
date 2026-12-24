@@ -13,7 +13,7 @@ class _TestBackups extends Fake implements Backups {
 }
 
 void main() {
-  testWidgets('完成提示可以撤销，并在五秒后自动关闭', (tester) async {
+  testWidgets('完成提示可以撤销，并在设定时间后自动关闭', (tester) async {
     final store = TodoStore(':memory:');
     final category = store.addCategory('清单');
     store.addTask(category, const TodoDraft('测试待办', []));
@@ -54,11 +54,13 @@ void main() {
 
     await tester.tap(complete);
     await tester.pumpAndSettle();
-    await tester.pump(const Duration(seconds: 4));
+    final snackBar = tester.widget<SnackBar>(find.byType(SnackBar));
+    expect(snackBar.duration, const Duration(milliseconds: 1500));
+    await tester.pump(const Duration(seconds: 1));
     expect(find.text('待办已完成'), findsOneWidget);
     expect(find.text('撤销'), findsOneWidget);
 
-    await tester.pump(const Duration(seconds: 1));
+    await tester.pump(const Duration(milliseconds: 500));
     await tester.pumpAndSettle();
     expect(find.text('待办已完成'), findsNothing);
     expect(find.text('撤销'), findsNothing);

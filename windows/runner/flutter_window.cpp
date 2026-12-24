@@ -463,6 +463,7 @@ void FlutterWindow::Configure(const Value& options) {
   float_snap_ = Boolean(Field(options, "floatSnap"), true);
   float_auto_ = Boolean(Field(options, "floatAuto"));
   pinned_bounds_ = Field(options, "floatBounds");
+  if (!snap_) docked_ = false;
   const bool show_sidebar = Boolean(Field(options, "side"));
   if (configured_) {
     ChangeSidebar(show_sidebar);
@@ -475,7 +476,6 @@ void FlutterWindow::Configure(const Value& options) {
     ChangeSidebar(show_sidebar);
     configured_ = true;
   }
-  if (!snap_) docked_ = false;
   ApplyDockMode();
   ConfigurePinned();
 }
@@ -522,7 +522,9 @@ void FlutterWindow::Restore(const Value& bounds) {
 }
 
 void FlutterWindow::ChangeSidebar(bool expanded) {
-  if (sidebar_ == expanded) return;
+  sidebar_requested_ = expanded;
+  const bool external = expanded && !docked_;
+  if (sidebar_ == external) return;
   if (animating_) FinishDockAnimation();
   RECT rect = {};
   GetWindowRect(GetHandle(), &rect);
@@ -530,7 +532,7 @@ void FlutterWindow::ChangeSidebar(bool expanded) {
   const auto work = WorkArea();
   int x = rect.left;
   int width = rect.right - rect.left;
-  if (expanded) {
+  if (external) {
     x = std::max(static_cast<int>(work.left), x - size);
     sidebar_shift_ = x - (rect.left - size);
     width += size;
@@ -539,7 +541,7 @@ void FlutterWindow::ChangeSidebar(bool expanded) {
     sidebar_shift_ = 0;
     width -= size;
   }
-  sidebar_ = expanded;
+  sidebar_ = external;
   width = std::min(std::max(width, Pixels(kMainMin + (sidebar_ ? kSidebar : 0))),
                    static_cast<int>(work.right - work.left));
   x = std::min(x, static_cast<int>(work.right) - width);
@@ -1060,6 +1062,7 @@ LRESULT FlutterWindow::MessageHandler(HWND hwnd, UINT message, WPARAM wparam,
                      height, SWP_NOZORDER | SWP_NOACTIVATE);
       }
       sidebar_shift_ = 0;
+      if (!main_window_) ChangeSidebar(sidebar_requested_);
       ApplyDockMode();
       break;
     }

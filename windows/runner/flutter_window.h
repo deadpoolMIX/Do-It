@@ -94,7 +94,8 @@ class FlutterWindow : public Win32Window {
   bool auto_hide_ = false;
   bool main_topmost_ = false;
   bool tray_on_close_ = true;
-  bool sidebar_ = false;
+  bool sidebar_ = false;  // The window is widened to show an external sidebar.
+  bool sidebar_requested_ = false;
   bool docked_ = false;
   bool collapsed_ = false;
   bool awaiting_pointer_entry_ = false;

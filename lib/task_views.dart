@@ -11,10 +11,12 @@ class ReorderRow extends StatelessWidget {
     required this.index,
     required this.child,
     this.onLongPress,
+    this.enabled = true,
   });
   final int? index;
   final Widget child;
   final VoidCallback? onLongPress;
+  final bool enabled;
 
   @override
   Widget build(BuildContext context) {
@@ -25,16 +27,25 @@ class ReorderRow extends StatelessWidget {
           ? child
           : GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onLongPress: select,
+              onLongPress: enabled ? select : null,
               child: child,
             );
     }
     if (Theme.of(context).platform != TargetPlatform.android) {
-      return _VerticalReorder(index: position, child: child);
+      return _VerticalReorder(index: position, enabled: enabled, child: child);
     }
     return select == null
-        ? ReorderableDelayedDragStartListener(index: position, child: child)
-        : _SelectOrReorder(index: position, select: select, child: child);
+        ? ReorderableDelayedDragStartListener(
+            index: position,
+            enabled: enabled,
+            child: child,
+          )
+        : _SelectOrReorder(
+            index: position,
+            enabled: enabled,
+            select: select,
+            child: child,
+          );
   }
 }
 
@@ -42,6 +53,7 @@ class _SelectOrReorder extends ReorderableDragStartListener {
   const _SelectOrReorder({
     required super.index,
     required super.child,
+    super.enabled,
     required this.select,
   });
 
@@ -105,7 +117,11 @@ class _TaskHold extends Drag {
 }
 
 class _VerticalReorder extends ReorderableDragStartListener {
-  const _VerticalReorder({required super.index, required super.child});
+  const _VerticalReorder({
+    required super.index,
+    required super.child,
+    super.enabled,
+  });
 
   @override
   MultiDragGestureRecognizer createRecognizer() =>
@@ -138,10 +154,12 @@ class SwipeDelete extends StatelessWidget {
     required this.id,
     required this.onDelete,
     required this.child,
+    this.enabled = true,
   });
   final String id;
   final VoidCallback onDelete;
   final Widget child;
+  final bool enabled;
 
   @override
   Widget build(BuildContext context) {
@@ -158,7 +176,9 @@ class SwipeDelete extends StatelessWidget {
     return ClipRect(
       child: Dismissible(
         key: ValueKey(id),
-        direction: Theme.of(context).platform == TargetPlatform.android
+        direction: !enabled
+            ? DismissDirection.none
+            : Theme.of(context).platform == TargetPlatform.android
             ? DismissDirection.endToStart
             : DismissDirection.horizontal,
         background: background(Alignment.centerLeft),
@@ -226,6 +246,17 @@ class TaskTile extends StatefulWidget {
 
 class _TaskTileState extends State<TaskTile> {
   late bool open = widget.initiallyExpanded;
+  int editingTitles = 0;
+
+  void _holdTitle(bool editing) {
+    widget.onHold?.call(editing);
+    editingTitles += editing ? 1 : -1;
+    // A step can disappear during a store update while its editor is open.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) setState(() {});
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -234,24 +265,30 @@ class _TaskTileState extends State<TaskTile> {
     final completed = widget.task['done'] == true;
     final done = widget.steps.where((step) => step['done'] == true).length;
     final onBodyTap = widget.onSelect ?? widget.onOpen;
-    final content = Material(
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(11),
-        side: BorderSide(color: colors.outlineVariant),
-      ),
-      color: widget.selected == true
-          ? colors.secondaryContainer
-          : colors.surface,
-      child: Column(
-        children: [
-          Row(
-            children: [
-              if (widget.selected != null)
-                Checkbox(
-                  value: widget.selected,
-                  onChanged: (_) => widget.onSelect?.call(),
-                )
-              else
+    final cardBorder = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(11),
+      side: BorderSide(color: colors.outlineVariant),
+    );
+    final titleStyle = completed
+        ? theme.textTheme.titleMedium?.copyWith(
+            color: widget.selected == null ? colors.onSurfaceVariant : null,
+            decoration: TextDecoration.lineThrough,
+          )
+        : theme.textTheme.titleMedium;
+    Widget buttonArea(Widget button) => onBodyTap == null
+        ? button
+        : ClipOval(clipBehavior: Clip.none, child: button);
+    final body = Column(
+      children: [
+        Row(
+          children: [
+            if (widget.selected != null)
+              Checkbox(
+                value: widget.selected,
+                onChanged: (_) => widget.onSelect?.call(),
+              )
+            else
+              buttonArea(
                 IconButton(
                   onPressed: widget.onComplete,
                   tooltip: completed ? '恢复待办' : '完成待办',
@@ -263,97 +300,65 @@ class _TaskTileState extends State<TaskTile> {
                     size: 21,
                   ),
                 ),
-              Expanded(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(minHeight: 44),
-                  child: Stack(
-                    alignment: Alignment.centerLeft,
+              ),
+            Expanded(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 44),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      if (onBodyTap != null)
-                        Positioned.fill(
-                          child: Semantics(
-                            label: widget.onOpen == null ? '选择待办' : '打开待办详情',
-                            button: true,
-                            child: InkWell(onTap: onBodyTap),
+                      if (widget.selected != null)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(
+                            vertical: 8,
+                            horizontal: 2,
+                          ),
+                          child: Text(widget.task['title'], style: titleStyle),
+                        )
+                      else
+                        InlineTitle(
+                          title: widget.task['title'],
+                          style: titleStyle,
+                          onSave: widget.onRename,
+                          onHold: _holdTitle,
+                        ),
+                      if (widget.steps.isNotEmpty || widget.hasNote)
+                        Padding(
+                          padding: const EdgeInsets.only(left: 2, bottom: 5),
+                          child: Wrap(
+                            spacing: 7,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              if (widget.steps.isNotEmpty)
+                                Text(
+                                  '$done/${widget.steps.length} 步',
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    color: colors.primary,
+                                  ),
+                                ),
+                              if (widget.hasNote)
+                                Semantics(
+                                  label: '有备注',
+                                  child: Icon(
+                                    Icons.star_rounded,
+                                    size: 13,
+                                    color: colors.primary,
+                                  ),
+                                ),
+                            ],
                           ),
                         ),
-                      Padding(
-                        padding: EdgeInsets.only(
-                          right: widget.onOpen == null ? 0 : 28,
-                        ),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            if (widget.onSelect != null)
-                              IgnorePointer(
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    vertical: 9,
-                                  ),
-                                  child: Text(
-                                    widget.task['title'],
-                                    style: completed
-                                        ? theme.textTheme.titleMedium?.copyWith(
-                                            decoration:
-                                                TextDecoration.lineThrough,
-                                          )
-                                        : theme.textTheme.titleMedium,
-                                  ),
-                                ),
-                              )
-                            else
-                              InlineTitle(
-                                title: widget.task['title'],
-                                style: completed
-                                    ? theme.textTheme.titleMedium?.copyWith(
-                                        color: colors.onSurfaceVariant,
-                                        decoration: TextDecoration.lineThrough,
-                                      )
-                                    : theme.textTheme.titleMedium,
-                                onSave: widget.onRename,
-                                onHold: widget.onHold,
-                              ),
-                            if (widget.steps.isNotEmpty || widget.hasNote)
-                              IgnorePointer(
-                                child: Padding(
-                                  padding: const EdgeInsets.only(
-                                    left: 2,
-                                    bottom: 5,
-                                  ),
-                                  child: Wrap(
-                                    spacing: 7,
-                                    crossAxisAlignment:
-                                        WrapCrossAlignment.center,
-                                    children: [
-                                      if (widget.steps.isNotEmpty)
-                                        Text(
-                                          '$done/${widget.steps.length} 步',
-                                          style: theme.textTheme.labelSmall
-                                              ?.copyWith(color: colors.primary),
-                                        ),
-                                      if (widget.hasNote)
-                                        Semantics(
-                                          label: '有备注',
-                                          child: Icon(
-                                            Icons.star_rounded,
-                                            size: 13,
-                                            color: colors.primary,
-                                          ),
-                                        ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
                     ],
                   ),
                 ),
               ),
-              if (widget.selected == null &&
-                  (widget.steps.isNotEmpty || widget.onAddStep != null))
+            ),
+            if (widget.selected == null &&
+                (widget.steps.isNotEmpty || widget.onAddStep != null))
+              buttonArea(
                 IconButton(
                   tooltip: open ? '收起步骤' : '展开步骤',
                   onPressed: () => setState(() => open = !open),
@@ -362,7 +367,9 @@ class _TaskTileState extends State<TaskTile> {
                     size: 19,
                   ),
                 ),
-              if (widget.selected == null && widget.onPin != null)
+              ),
+            if (widget.selected == null && widget.onPin != null)
+              buttonArea(
                 IconButton(
                   tooltip: widget.pinned ? '取消置顶' : '置顶待办',
                   onPressed: widget.onPin,
@@ -374,118 +381,143 @@ class _TaskTileState extends State<TaskTile> {
                     size: 18,
                   ),
                 ),
-              const SizedBox(width: 2),
-            ],
-          ),
-          if (open && widget.selected == null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 0, 9, 4),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const Divider(height: 1),
-                  if (widget.steps.isNotEmpty)
-                    ReorderableListView.builder(
-                      padding: const EdgeInsets.only(top: 5),
-                      buildDefaultDragHandles: false,
-                      proxyDecorator: rowProxy,
-                      shrinkWrap: true,
-                      physics: const NeverScrollableScrollPhysics(),
-                      itemCount: widget.steps.length,
-                      onReorderItem: widget.onReorderSteps ?? (_, _) {},
-                      onReorderStart: (_) => widget.onHold?.call(true),
-                      onReorderEnd: (_) => widget.onHold?.call(false),
-                      itemBuilder: (context, index) {
-                        final step = widget.steps[index];
-                        final id = step['id'] as String;
-                        final checked = step['done'] == true;
-                        final style = theme.textTheme.bodyMedium?.copyWith(
-                          decoration: checked
-                              ? TextDecoration.lineThrough
-                              : null,
-                          color: checked ? colors.onSurfaceVariant : null,
-                        );
-                        final row = ReorderRow(
-                          index:
-                              widget.onReorderSteps != null &&
-                                  widget.steps.length > 1
-                              ? index
-                              : null,
-                          child: _StepSurface(
-                            child: Row(
-                              children: [
-                                Checkbox(
-                                  value: checked,
-                                  onChanged: widget.onStep == null
-                                      ? null
-                                      : (value) => widget.onStep!(id, value!),
-                                ),
-                                Expanded(
-                                  child: widget.onRenameStep == null
-                                      ? Text(step['title'], style: style)
-                                      : InlineTitle(
+              ),
+            const SizedBox(width: 2),
+          ],
+        ),
+        if (open && widget.selected == null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 9, 4),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Divider(height: 1),
+                if (widget.steps.isNotEmpty)
+                  ReorderableListView.builder(
+                    padding: const EdgeInsets.only(top: 5),
+                    buildDefaultDragHandles: false,
+                    proxyDecorator: rowProxy,
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    itemCount: widget.steps.length,
+                    onReorderItem: widget.onReorderSteps ?? (_, _) {},
+                    onReorderStart: (_) => widget.onHold?.call(true),
+                    onReorderEnd: (_) => widget.onHold?.call(false),
+                    itemBuilder: (context, index) {
+                      final step = widget.steps[index];
+                      final id = step['id'] as String;
+                      final checked = step['done'] == true;
+                      final style = theme.textTheme.bodyMedium?.copyWith(
+                        decoration: checked ? TextDecoration.lineThrough : null,
+                        color: checked ? colors.onSurfaceVariant : null,
+                      );
+                      final row = ReorderRow(
+                        enabled: editingTitles == 0,
+                        index:
+                            widget.onReorderSteps != null &&
+                                widget.steps.length > 1
+                            ? index
+                            : null,
+                        child: _StepSurface(
+                          child: Row(
+                            children: [
+                              Checkbox(
+                                value: checked,
+                                onChanged: widget.onStep == null
+                                    ? null
+                                    : (value) => widget.onStep!(id, value!),
+                              ),
+                              Expanded(
+                                child: widget.onRenameStep == null
+                                    ? Text(step['title'], style: style)
+                                    : Align(
+                                        alignment: Alignment.centerLeft,
+                                        child: InlineTitle(
                                           title: step['title'],
                                           style: style,
                                           onSave: (title) =>
                                               widget.onRenameStep!(id, title),
-                                          onHold: widget.onHold,
+                                          onHold: _holdTitle,
                                         ),
-                                ),
-                                if (widget.initiallyExpanded &&
-                                    widget.onDeleteStep != null)
-                                  IconButton(
-                                    tooltip: '删除步骤',
-                                    icon: const Icon(
-                                      Icons.delete_outline,
-                                      size: 18,
-                                    ),
-                                    onPressed: () => widget.onDeleteStep!(id),
+                                      ),
+                              ),
+                              if (widget.initiallyExpanded &&
+                                  widget.onDeleteStep != null)
+                                IconButton(
+                                  tooltip: '删除步骤',
+                                  icon: const Icon(
+                                    Icons.delete_outline,
+                                    size: 18,
                                   ),
-                              ],
-                            ),
-                          ),
-                        );
-                        return Padding(
-                          key: ValueKey(id),
-                          padding: const EdgeInsets.only(bottom: 4),
-                          child: widget.onDeleteStep == null
-                              ? row
-                              : SwipeDelete(
-                                  id: id,
-                                  onDelete: () => widget.onDeleteStep!(id),
-                                  child: row,
+                                  onPressed: () => widget.onDeleteStep!(id),
                                 ),
-                        );
-                      },
-                    ),
-                  Wrap(
-                    spacing: 4,
-                    children: [
-                      if (widget.onAddStep != null)
-                        TextButton.icon(
-                          onPressed: widget.onAddStep,
-                          icon: const Icon(Icons.add, size: 17),
-                          label: const Text('添加步骤'),
-                        ),
-                      if (widget.onMove != null)
-                        TextButton.icon(
-                          onPressed: widget.onMove,
-                          icon: const Icon(
-                            Icons.drive_file_move_outline,
-                            size: 17,
+                            ],
                           ),
-                          label: const Text('移动到分类'),
                         ),
-                    ],
+                      );
+                      return Padding(
+                        key: ValueKey(id),
+                        padding: const EdgeInsets.only(bottom: 4),
+                        child: widget.onDeleteStep == null
+                            ? row
+                            : SwipeDelete(
+                                id: id,
+                                enabled: editingTitles == 0,
+                                onDelete: () => widget.onDeleteStep!(id),
+                                child: row,
+                              ),
+                      );
+                    },
                   ),
-                ],
+                Wrap(
+                  spacing: 4,
+                  children: [
+                    if (widget.onAddStep != null)
+                      TextButton.icon(
+                        onPressed: widget.onAddStep,
+                        icon: const Icon(Icons.add, size: 17),
+                        label: const Text('添加步骤'),
+                      ),
+                    if (widget.onMove != null)
+                      TextButton.icon(
+                        onPressed: widget.onMove,
+                        icon: const Icon(
+                          Icons.drive_file_move_outline,
+                          size: 17,
+                        ),
+                        label: const Text('移动到列表'),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+    final content = Material(
+      shape: cardBorder,
+      color: widget.selected == true
+          ? colors.secondaryContainer
+          : colors.surface,
+      child: onBodyTap == null
+          ? body
+          : Semantics(
+              container: true,
+              explicitChildNodes: true,
+              label: widget.onOpen == null ? '选择待办' : '打开待办详情',
+              button: true,
+              onTap: onBodyTap,
+              child: InkWell(
+                onTap: onBodyTap,
+                customBorder: cardBorder,
+                excludeFromSemantics: true,
+                child: body,
               ),
             ),
-        ],
-      ),
     );
     final reorderable = ReorderRow(
       index: widget.index,
+      enabled: editingTitles == 0,
       onLongPress: widget.onLongPress,
       child: content,
     );
@@ -502,6 +534,7 @@ class _TaskTileState extends State<TaskTile> {
           ? row
           : SwipeDelete(
               id: widget.task['id'],
+              enabled: editingTitles == 0,
               onDelete: widget.onDelete!,
               child: row,
             ),
@@ -576,7 +609,12 @@ class _InlineTitleState extends State<InlineTitle> {
             controller: input,
             focusNode: focus,
             maxLength: 160,
-            maxLines: 1,
+            minLines: 1,
+            maxLines: widget.compact ? 1 : null,
+            keyboardType: widget.compact
+                ? TextInputType.text
+                : TextInputType.multiline,
+            textInputAction: TextInputAction.done,
             style: widget.style,
             onSubmitted: (_) => finish(),
             onTapOutside: (_) => focus.unfocus(),

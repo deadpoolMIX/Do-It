@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/gestures.dart' show kPrimaryButton;
 import 'package:flutter/services.dart';
 
 import 'android_widget.dart';
@@ -13,6 +14,8 @@ import 'settings.dart';
 import 'store.dart';
 import 'task_views.dart';
 import 'theme.dart';
+
+const _undoDuration = Duration(milliseconds: 1500);
 
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -117,11 +120,22 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   TodoStore get store => widget.store;
   LanSync get sync => widget.sync;
   bool get windows => Platform.isWindows;
+  bool get dockedSidebar =>
+      windows &&
+      (store.setting<bool>('mainSnap') ?? true) &&
+      store.setting<ObjectMap>('mainBounds')?['docked'] == true;
+  bool get mouseDrawerSwipe =>
+      dockedSidebar &&
+      store.setting<bool>('mainAuto') == true &&
+      !side &&
+      !marking;
   final shellKey = GlobalKey<ScaffoldState>();
   final composer = TextEditingController();
   final inputFocus = FocusNode();
   final marked = <String>{};
   final expandedCompleted = <String>{};
+  final collapsedGroups = <String>{};
+  EdgeDraggingAutoScroller? listDragScroller;
   String? categoryId;
   bool marking = false;
   bool side = true;
@@ -161,9 +175,32 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (origin == null) return;
     final distance = event.position - origin;
     if (distance.dx > 52 && distance.dx > distance.dy.abs() * 2) {
-      shellKey.currentState?.openDrawer();
+      if (mouseDrawerSwipe) {
+        _toggleSide();
+      } else if (!windows) {
+        shellKey.currentState?.openDrawer();
+      }
     }
   }
+
+  Widget _mouseDrawerSwipeArea(Widget child) => !mouseDrawerSwipe
+      ? child
+      : Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: (event) {
+            if (event.kind != PointerDeviceKind.mouse ||
+                event.buttons != kPrimaryButton ||
+                drawerPointer != null ||
+                ModalRoute.isCurrentOf(context) != true)
+              return;
+            drawerPointer = event.pointer;
+            drawerSwipeOrigin = event.position;
+          },
+          onPointerMove: _trackDrawerSwipe,
+          onPointerUp: _finishDrawerSwipe,
+          onPointerCancel: _cancelDrawerSwipe,
+          child: child,
+        );
 
   void _cancelDrawerSwipe(PointerEvent event) {
     if (event.pointer != drawerPointer) return;
@@ -175,6 +212,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     categoryId = store.setting<String>('category');
+    collapsedGroups.addAll(
+      (store.setting<List<dynamic>>('collapsedGroups') ?? []).cast<String>(),
+    );
     side = store.setting<bool>('side') ?? true;
     WidgetsBinding.instance.addObserver(this);
     if (windows) {
@@ -209,6 +249,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    listDragScroller?.stopAutoScroll();
     if (windows) store.removeListener(_updatePinned);
     widget.widgetAdd?.removeListener(_openWidgetComposer);
     composer.dispose();
@@ -359,7 +400,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       messenger.showSnackBar(
         SnackBar(
           content: Text(message),
-          duration: const Duration(seconds: 5),
+          duration: _undoDuration,
           persist: false,
           action: SnackBarAction(label: '撤销', onPressed: undo),
         ),
@@ -393,20 +434,110 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       marking = false;
       marked.clear();
     });
+    final group = store.groupOf(category);
+    if (group != null) _setGroupCollapsed(group, false);
     store.saveSetting('category', category.id);
+    if (dockedSidebar && side) _toggleSide();
     if (!windows && shellKey.currentState?.isDrawerOpen == true)
       Navigator.pop(context);
   }
 
-  Future<void> _newCategory() async {
-    final title = await _duringEdit(() => textPrompt(context, '新建分类', '分类名称'));
-    if (title != null) _choose(store.entry(store.addCategory(title))!);
+  void _setGroupCollapsed(String id, bool collapsed) {
+    final changed = collapsed
+        ? collapsedGroups.add(id)
+        : collapsedGroups.remove(id);
+    if (changed) store.saveSetting('collapsedGroups', collapsedGroups.toList());
+  }
+
+  Future<void> _newCategory({String? group}) async {
+    final title = await _duringEdit(() => textPrompt(context, '新建列表', '列表名称'));
+    if (title != null && mounted) {
+      _choose(store.entry(store.addCategory(title, group: group))!);
+    }
+  }
+
+  Future<void> _newGroup() async {
+    final title = await _duringEdit(() => textPrompt(context, '新建类别', '类别名称'));
+    if (title != null && mounted) store.addGroup(title);
+  }
+
+  Future<void> _moveList(Entry list) async {
+    final current = store.groupOf(list);
+    final target = await _duringEdit(
+      () => showDialog<String>(
+        context: context,
+        builder: (context) => CompactDialog(
+          title: '将「${list.title}」移动到',
+          content: Column(
+            children: [
+              if (current != null)
+                ListTile(
+                  leading: const Icon(Icons.list_alt_outlined),
+                  title: const Text('顶层列表'),
+                  onTap: () => Navigator.pop(context, ''),
+                ),
+              for (final group in store.groups)
+                if (group.id != current)
+                  ListTile(
+                    leading: const Icon(Icons.account_tree_outlined),
+                    title: Text(group.title),
+                    onTap: () => Navigator.pop(context, group.id),
+                  ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (target == null || !mounted) return;
+    store.moveList(list, target.isEmpty ? null : target);
+    if (target.isNotEmpty) _setGroupCollapsed(target, false);
+  }
+
+  Future<void> _groupAction(Entry group, String action) async {
+    if (action == 'add') {
+      await _newCategory(group: group.id);
+      return;
+    }
+    if (action == 'rename') {
+      final title = await _duringEdit(
+        () => textPrompt(context, '重命名类别', '类别名称', group.title),
+      );
+      if (title != null) store.rename(group, title);
+      return;
+    }
+    final confirmed = await _duringEdit(
+      () => showDialog<bool>(
+        context: context,
+        builder: (context) => CompactDialog(
+          title: '删除类别？',
+          content: Text('「${group.title}」中的所有列表会移回顶层。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('删除类别'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed == true && mounted) {
+      store.removeGroup(group);
+      _setGroupCollapsed(group.id, false);
+    }
   }
 
   Future<void> _categoryAction(Entry category, String action) async {
+    if (action == 'move') {
+      await _moveList(category);
+      return;
+    }
     if (action == 'rename') {
       final title = await _duringEdit(
-        () => textPrompt(context, '重命名分类', '分类名称', category.title),
+        () => textPrompt(context, '重命名列表', '列表名称', category.title),
       );
       if (title != null) store.rename(category, title);
       return;
@@ -416,7 +547,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       () => showDialog<bool>(
         context: context,
         builder: (context) => CompactDialog(
-          title: '删除分类？',
+          title: '删除列表？',
           content: Text(
             count == 0
                 ? '将删除「${category.title}」。'
@@ -429,7 +560,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             ),
             FilledButton(
               onPressed: () => Navigator.pop(context, true),
-              child: const Text('删除分类'),
+              child: const Text('删除列表'),
             ),
           ],
         ),
@@ -480,7 +611,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         items: [
           PopupMenuItem(
             value: true,
-            child: Text(tasks.length > 1 ? '移动所选待办到分类' : '移动到分类'),
+            child: Text(tasks.length > 1 ? '移动所选待办到列表' : '移动到列表'),
           ),
         ],
       ),
@@ -503,7 +634,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       () => showDialog<Entry>(
         context: context,
         builder: (context) => CompactDialog(
-          title: tasks.length > 1 ? '移动 ${tasks.length} 条待办到分类' : '移动到分类',
+          title: tasks.length > 1 ? '移动 ${tasks.length} 条待办到列表' : '移动到列表',
           content: Column(
             children: [
               for (final item in destinations)
@@ -577,14 +708,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       if (json == null || !mounted) return;
       final backup = TodoBackup.decode(json);
       final impact = replace
-          ? '不在备份中的本地分类、待办和步骤将被删除，删除会随局域网同步。'
+          ? '不在备份中的本地类别、列表、待办和步骤将被删除，删除会随局域网同步。'
           : '相同编号的条目会更新，其余本地数据保留。';
       final confirm = await showDialog<bool>(
         context: context,
         builder: (context) => CompactDialog(
           title: title,
           content: Text(
-            '备份包含 ${backup.categoryCount} 个分类、${backup.taskCount} 条待办。'
+            '备份包含 ${backup.groupCount} 个类别、${backup.categoryCount} 个列表、${backup.taskCount} 条待办。'
             '$impact',
           ),
           actions: [
@@ -698,8 +829,264 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }
   }
 
-  Widget _sidebar(List<Entry> categories, Entry? active) {
+  Widget _sidebarMenu(Entry entry) {
+    final group = entry.kind == 'group';
+    return PopupMenuButton<String>(
+      tooltip: group ? '类别操作' : '列表操作',
+      padding: EdgeInsets.zero,
+      icon: const Icon(Icons.more_horiz, size: 19),
+      onOpened: () => _hold(true),
+      onCanceled: () => _hold(false),
+      onSelected: (action) {
+        _hold(false);
+        if (group) {
+          _groupAction(entry, action);
+        } else {
+          _categoryAction(entry, action);
+        }
+      },
+      itemBuilder: (_) => [
+        if (group)
+          const PopupMenuItem(value: 'add', child: Text('新建列表'))
+        else if (store.groups.isNotEmpty)
+          const PopupMenuItem(value: 'move', child: Text('移动到类别')),
+        PopupMenuItem(value: 'rename', child: Text(group ? '重命名类别' : '重命名列表')),
+        PopupMenuItem(value: 'delete', child: Text(group ? '删除类别' : '删除列表')),
+      ],
+    );
+  }
+
+  bool _canDropList(String id) {
+    final list = store.entry(id);
+    return list?.kind == 'category' && list!.visible;
+  }
+
+  void _dropList(
+    String id,
+    String? group, {
+    String? beside,
+    bool after = true,
+  }) {
+    if (!_canDropList(id)) return;
+    final active = _activeCategory(store.categories);
+    if (active != null && categoryId != active.id) {
+      categoryId = active.id;
+      store.saveSetting('category', active.id);
+    }
+    store.moveList(store.entry(id)!, group, beside: beside, after: after);
+    if (group != null) _setGroupCollapsed(group, false);
+  }
+
+  void _startListDrag(BuildContext context) {
+    _hold(true);
+    listDragScroller = EdgeDraggingAutoScroller(
+      Scrollable.of(context),
+      velocityScalar: 10,
+    );
+  }
+
+  void _updateListDrag(DragUpdateDetails details) {
+    listDragScroller?.startAutoScrollIfNecessary(
+      Rect.fromCenter(center: details.globalPosition, width: 1, height: 56),
+    );
+  }
+
+  void _finishListDrag() {
+    listDragScroller?.stopAutoScroll();
+    listDragScroller = null;
+    _hold(false);
+  }
+
+  Widget _listRow(Entry list, Entry? active) {
     final colors = Theme.of(context).colorScheme;
+    final selected = list.id == active?.id;
+    return Builder(
+      key: ValueKey(list.id),
+      builder: (rowContext) => DragTarget<String>(
+        onWillAcceptWithDetails: (details) =>
+            details.data != list.id && _canDropList(details.data),
+        onAcceptWithDetails: (details) {
+          final box = rowContext.findRenderObject() as RenderBox;
+          final after =
+              box.globalToLocal(details.offset).dy >= box.size.height / 2;
+          _dropList(
+            details.data,
+            store.groupOf(list),
+            beside: list.id,
+            after: after,
+          );
+        },
+        builder: (_, candidates, _) {
+          final row = Material(
+            color: candidates.isNotEmpty
+                ? colors.primaryContainer
+                : selected
+                ? colors.secondaryContainer
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(9),
+            child: Row(
+              children: [
+                Expanded(
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(9),
+                    onTap: () => _choose(list),
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: windows ? 10 : 13,
+                      ),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          list.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                _sidebarMenu(list),
+              ],
+            ),
+          );
+          final feedback = Transform.translate(
+            offset: const Offset(10, -18),
+            child: Material(
+              color: colors.secondaryContainer,
+              elevation: 5,
+              borderRadius: BorderRadius.circular(9),
+              child: SizedBox(
+                width: 150,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  child: Text(
+                    list.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+            ),
+          );
+          final faded = Opacity(opacity: .35, child: row);
+          return windows
+              ? Draggable<String>(
+                  data: list.id,
+                  maxSimultaneousDrags: 1,
+                  dragAnchorStrategy: pointerDragAnchorStrategy,
+                  feedback: feedback,
+                  childWhenDragging: faded,
+                  onDragStarted: () => _startListDrag(rowContext),
+                  onDragUpdate: _updateListDrag,
+                  onDragCompleted: _finishListDrag,
+                  onDraggableCanceled: (_, _) => _finishListDrag(),
+                  child: row,
+                )
+              : LongPressDraggable<String>(
+                  data: list.id,
+                  maxSimultaneousDrags: 1,
+                  dragAnchorStrategy: pointerDragAnchorStrategy,
+                  feedback: feedback,
+                  childWhenDragging: faded,
+                  onDragStarted: () => _startListDrag(rowContext),
+                  onDragUpdate: _updateListDrag,
+                  onDragCompleted: _finishListDrag,
+                  onDraggableCanceled: (_, _) => _finishListDrag(),
+                  child: row,
+                );
+        },
+      ),
+    );
+  }
+
+  Widget _groupRow(Entry group, Entry? active, int? index) {
+    final colors = Theme.of(context).colorScheme;
+    final collapsed = collapsedGroups.contains(group.id);
+    final lists = store.listsInGroup(group.id);
+    return Column(
+      key: ValueKey(group.id),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ReorderRow(
+          index: index,
+          child: DragTarget<String>(
+            onWillAcceptWithDetails: (details) =>
+                _canDropList(details.data) &&
+                store.groupOf(store.entry(details.data)!) != group.id,
+            onAcceptWithDetails: (details) => _dropList(details.data, group.id),
+            builder: (_, candidates, _) => Material(
+              color: candidates.isNotEmpty
+                  ? colors.primaryContainer
+                  : colors.surfaceContainerHighest,
+              borderRadius: BorderRadius.circular(9),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(9),
+                      onTap: () => _setGroupCollapsed(group.id, !collapsed),
+                      child: Padding(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: windows ? 6 : 7,
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              collapsed
+                                  ? Icons.chevron_right_rounded
+                                  : Icons.keyboard_arrow_down_rounded,
+                              size: 19,
+                              color: colors.onSurfaceVariant,
+                            ),
+                            const SizedBox(width: 4),
+                            Expanded(
+                              child: Text(
+                                group.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 20,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  _sidebarMenu(group),
+                ],
+              ),
+            ),
+          ),
+        ),
+        if (!collapsed)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 4),
+            child: lists.isEmpty
+                ? TextButton(
+                    onPressed: () => _newCategory(group: group.id),
+                    child: const Text('添加列表'),
+                  )
+                : Column(
+                    children: [
+                      for (final list in lists) _listRow(list, active),
+                    ],
+                  ),
+          ),
+      ],
+    );
+  }
+
+  Widget _sidebar(Entry? active) {
+    final colors = Theme.of(context).colorScheme;
+    final roots = store.navigationRoots;
     return ColoredBox(
       color: colors.surfaceContainer,
       child: Column(
@@ -713,22 +1100,60 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 style: TextStyle(fontSize: 28, fontWeight: FontWeight.w700),
               ),
             ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 10, 8, 8),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    '分类',
-                    style: Theme.of(context).textTheme.titleSmall,
-                  ),
+          DragTarget<String>(
+            onWillAcceptWithDetails: (details) =>
+                _canDropList(details.data) &&
+                store.groupOf(store.entry(details.data)!) != null,
+            onAcceptWithDetails: (details) => _dropList(details.data, null),
+            builder: (_, candidates, _) => ColoredBox(
+              color: candidates.isNotEmpty
+                  ? colors.primaryContainer
+                  : Colors.transparent,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 10, 8, 5),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '列表',
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
+                    ),
+                    PopupMenuButton<String>(
+                      tooltip: '新建列表或类别',
+                      icon: const Icon(Icons.add, size: 21),
+                      onOpened: () => _hold(true),
+                      onCanceled: () => _hold(false),
+                      onSelected: (value) {
+                        _hold(false);
+                        if (value == 'group') {
+                          _newGroup();
+                        } else {
+                          _newCategory();
+                        }
+                      },
+                      itemBuilder: (_) => const [
+                        PopupMenuItem(
+                          value: 'list',
+                          child: ListTile(
+                            dense: true,
+                            leading: Icon(Icons.format_list_bulleted_rounded),
+                            title: Text('新建列表'),
+                          ),
+                        ),
+                        PopupMenuItem(
+                          value: 'group',
+                          child: ListTile(
+                            dense: true,
+                            leading: Icon(Icons.account_tree_outlined),
+                            title: Text('新建类别'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
-                IconButton(
-                  tooltip: '新建分类',
-                  onPressed: _newCategory,
-                  icon: const Icon(Icons.add, size: 20),
-                ),
-              ],
+              ),
             ),
           ),
           Expanded(
@@ -736,56 +1161,16 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               padding: const EdgeInsets.symmetric(horizontal: 8),
               buildDefaultDragHandles: false,
               proxyDecorator: rowProxy,
-              itemCount: categories.length,
+              itemCount: roots.length,
               onReorderStart: (_) => _hold(true),
               onReorderEnd: (_) => _hold(false),
-              onReorderItem: (from, to) => store.reorder(categories, from, to),
-              itemBuilder: (context, index) {
-                final category = categories[index];
-                final selected = category.id == active?.id;
-                return ReorderRow(
-                  key: ValueKey(category.id),
-                  index: categories.length > 1 ? index : null,
-                  child: Material(
-                    color: selected
-                        ? colors.secondaryContainer
-                        : Colors.transparent,
-                    borderRadius: BorderRadius.circular(12),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(12),
-                            onTap: () => _choose(category),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 13,
-                              ),
-                              child: Text(
-                                category.title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          ),
-                        ),
-                        for (final (action, label, icon) in const [
-                          ('rename', '重命名分类', Icons.edit_outlined),
-                          ('delete', '删除分类', Icons.delete_outline_rounded),
-                        ])
-                          IconButton(
-                            tooltip: label,
-                            visualDensity: windows
-                                ? VisualDensity.compact
-                                : null,
-                            onPressed: () => _categoryAction(category, action),
-                            icon: Icon(icon, size: 20),
-                          ),
-                      ],
-                    ),
-                  ),
-                );
+              onReorderItem: (from, to) => store.reorder(roots, from, to),
+              itemBuilder: (_, i) {
+                final entry = roots[i];
+                final index = roots.length > 1 ? i : null;
+                return entry.kind == 'group'
+                    ? _groupRow(entry, active, index)
+                    : _listRow(entry, active);
               },
             ),
           ),
@@ -960,9 +1345,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       slivers: [
         if (tasks.isEmpty && completed.isEmpty)
           SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 26),
-              child: _empty(true),
+            child: _mouseDrawerSwipeArea(
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 26),
+                child: _empty(true),
+              ),
             ),
           ),
         SliverPadding(
@@ -1012,6 +1399,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               itemBuilder: (_, index) =>
                   _taskTile(completed[index], selectable: marking),
             ),
+          ),
+        if (mouseDrawerSwipe)
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: _mouseDrawerSwipeArea(const SizedBox.shrink()),
           ),
       ],
     );
@@ -1084,7 +1476,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             FilledButton.tonalIcon(
               onPressed: _newCategory,
               icon: const Icon(Icons.add),
-              label: const Text('新建分类'),
+              label: const Text('新建列表'),
             ),
         ],
       ),
@@ -1125,7 +1517,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 ),
                 if (marking) ...[
                   IconButton(
-                    tooltip: '移动所选待办到分类',
+                    tooltip: '移动所选待办到列表',
                     icon: const Icon(Icons.drive_file_move_outline),
                     onPressed:
                         selection.isNotEmpty && store.categories.length > 1
@@ -1159,7 +1551,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           ),
         Expanded(
           child: category == null
-              ? _empty(false)
+              ? _mouseDrawerSwipeArea(_empty(false))
               : _taskList(category, tasks, completed),
         ),
         if (category != null) _composer(category),
@@ -1178,6 +1570,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       final mainTopmost = store.setting<bool>('mainTopmost') ?? false;
       final theme = Theme.of(context);
       final colors = theme.colorScheme;
+      final internalSidebar = dockedSidebar;
+      final desktopSidebar = Container(
+        width: 196,
+        decoration: BoxDecoration(
+          border: Border(right: BorderSide(color: colors.outlineVariant)),
+        ),
+        child: _sidebar(active),
+      );
       final syncButton = IconButton(
         onPressed: () => _panel(true),
         tooltip: '局域网同步',
@@ -1191,7 +1591,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         drawerEnableOpenDragGesture: false,
         drawer: windows
             ? null
-            : Drawer(child: SafeArea(child: _sidebar(categories, active))),
+            : Drawer(child: SafeArea(child: _sidebar(active))),
         appBar: windows
             ? null
             : AppBar(
@@ -1215,7 +1615,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   ],
                 ),
                 leading: IconButton(
-                  tooltip: '分类',
+                  tooltip: '列表',
                   onPressed: _toggleSide,
                   icon: const Icon(Icons.menu),
                 ),
@@ -1225,23 +1625,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             ? WindowFrame(
                 child: Row(
                   children: [
-                    if (side)
-                      Container(
-                        width: 196,
-                        decoration: BoxDecoration(
-                          border: Border(
-                            right: BorderSide(color: colors.outlineVariant),
-                          ),
-                        ),
-                        child: _sidebar(categories, active),
-                      ),
+                    if (side && !internalSidebar) desktopSidebar,
                     Expanded(
                       child: Column(
                         children: [
                           WindowBar(
                             title: settingsOpen ? '设置' : title,
                             leading: IconButton(
-                              tooltip: side ? '收起分类栏' : '展开分类栏',
+                              tooltip: side ? '收起列表栏' : '展开列表栏',
                               onPressed: _toggleSide,
                               icon: Icon(
                                 side
@@ -1284,9 +1675,44 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                             ],
                           ),
                           Expanded(
-                            child: settingsOpen
-                                ? _settings()
-                                : _content(active, tasks),
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                settingsOpen
+                                    ? _settings()
+                                    : _content(active, tasks),
+                                if (internalSidebar) ...[
+                                  if (side)
+                                    GestureDetector(
+                                      behavior: HitTestBehavior.opaque,
+                                      onTap: _toggleSide,
+                                      child: ColoredBox(
+                                        color: Colors.black.withValues(
+                                          alpha: .12,
+                                        ),
+                                      ),
+                                    ),
+                                  AnimatedPositioned(
+                                    duration: const Duration(milliseconds: 160),
+                                    curve: Curves.easeOutCubic,
+                                    left: side ? 0 : -196,
+                                    top: 0,
+                                    bottom: 0,
+                                    width: 196,
+                                    child: IgnorePointer(
+                                      ignoring: !side,
+                                      child: ExcludeSemantics(
+                                        excluding: !side,
+                                        child: Material(
+                                          elevation: 6,
+                                          child: desktopSidebar,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
                           ),
                         ],
                       ),
@@ -1501,7 +1927,7 @@ class _PinnedWindowState extends State<PinnedWindow> {
       } else if (call.method == 'pinnedUndo') {
         undoTimer?.cancel();
         setState(() => undoMessage = call.arguments as String);
-        undoTimer = Timer(const Duration(seconds: 5), _dismissUndo);
+        undoTimer = Timer(_undoDuration, _dismissUndo);
         _resize();
       }
     });
